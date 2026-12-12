@@ -698,6 +698,21 @@
     border-radius: 10px; padding: 7px 8px; font: inherit; font-size: 14px; }
   .cam-fields option { color: #000; }
   .cam-fields { align-items: flex-start; }
+  /* SIMAの近い点（カメラ画面） */
+  .cam-near { font-size: 12px; color: #fff; }
+  .cam-near:empty { display: none; }
+  .cam-near .near-tag { padding-bottom: 6px; }
+  .cam-near .near-chips { display: flex; gap: 6px; align-items: center; overflow-x: auto; padding-bottom: 8px; -webkit-overflow-scrolling: touch; }
+  .cam-near .near-chips:empty { display: none; }
+  .cam-near .lbl { flex: none; font-weight: 700; opacity: .9; }
+  .cam-near .cam-chip { font-size: 13px; padding: 5px 11px; }
+  .cam-near .cam-chip.near1 { border-color: #a7f3d0; }
+  .cam-near .tag { flex: none; border-radius: 999px; padding: 4px 10px; font-weight: 700; white-space: nowrap; }
+  .cam-near .tag.ok { background: #059669; }
+  .cam-near .tag.warn { background: var(--warn); }
+  .cam-near .tag.lock { background: rgba(0,0,0,.55); border: 1px solid rgba(255,255,255,.45); cursor: pointer; }
+  .sima-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; font-size: 13px; }
+  .sima-bar .badge { background: var(--accent-light); color: var(--accent-ink); }
   .cam-free { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
   .cam-free select, .cam-free input { flex: none; width: 100%; }
   .cam-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
@@ -765,7 +780,7 @@
   <div class="section-label" id="sideItemLabel">境界点</div>
   <div class="jobs" id="sideStakes"></div>
   <div class="side-foot">
-    <div class="ver">StakePhotoDrop v1.4</div>
+    <div class="ver">StakePhotoDrop v1.5</div>
     <div class="row2">
       <button class="btn btn-primary" onclick="openDriveSave()" title="iPhoneの「ファイルに保存」でGoogleドライブの案件フォルダ／写真フォルダへ保存">☁ ドライブに保存</button>
     </div>
@@ -832,7 +847,7 @@
         </div>
         <div class="form-group">
           <label class="form-label">平面直角座標系（JGD2011）</label>
-          <select class="form-select" id="field-zone" onchange="renderStakes();renderGeo()"></select>
+          <select class="form-select" id="field-zone" onchange="renderStakes();renderGeo();renderSimaBar()"></select>
         </div>
 
       </div>
@@ -910,6 +925,13 @@
       <button class="add-stake-btn" id="addItemBtn" onclick="addStake()">
         ＋ 境界点を追加
       </button>
+      <div class="sima-bar" id="simaBar">
+        <label class="btn btn-sm" title="SIMA（.sim）または 点名,X,Y のCSVを読み込みます。端末の中だけで処理し、外部には送りません">📐 SIMA読込
+          <input type="file" id="simaInput" accept=".sim,.SIM,.csv,.CSV,.txt,text/plain" style="display:none" onchange="importSima(this.files);this.value=''"></label>
+        <span class="badge" id="simaCount">SIMA未読込</span>
+        <button class="btn btn-sm" id="simaClearBtn" onclick="clearSima()" style="display:none">SIMAを外す</button>
+        <span class="hint" style="color:var(--text-muted)">世界測地系の座標があれば、撮影時に近い点名を自動で選びます</span>
+      </div>
     </div>
   </div>
 
@@ -963,6 +985,7 @@
     </div>
   </div>
   <div class="cam-bottom">
+    <div class="cam-near" id="camNear"></div>
     <div class="cam-chips" id="camChips"></div>
     <div class="cam-fields" id="camFields"></div>
     <div class="cam-row">
@@ -1295,6 +1318,7 @@ function renderGeo() {
   const txt = `現在地：X=${xy.x.toFixed(3)}　Y=${xy.y.toFixed(3)}（第${ROMAN[currentZone()]}系）誤差 約${Math.round(geo.acc)}m`;
   document.getElementById('geoStatus').textContent = txt;
   updateCamDir();
+  nearUpdate();
 }
 // 方位と現在地をまとめて開始（iPhoneはボタン操作時のみ許可を求められる）
 function startSensors() { startCompass(); startGeo(); }
@@ -1719,7 +1743,7 @@ function removeStake(id) {
 
 function updateStakeField(id, field, value) {
   const stake = stakes.find(s => s.id === id);
-  if (stake) stake[field] = value;
+  if (stake) { stake[field] = value; delete stake._auto; }
   if (field === 'place') {      // 撮影箇所名から区分を推定
     if (/^外観/.test(value)) stake.bcat = '外観';
     else if (BLD_CATS.includes(value)) stake.bcat = value;
@@ -1743,6 +1767,167 @@ function copyPhotoXY(id) {
 
 function updateStakeCount() {
   document.getElementById('stake-count').textContent = `${stakes.length} ${P().unit}`;
+}
+
+// ===== SIMA読込と最寄り点名の自動選択（端末の中だけで処理・外部送信なし） =====
+// 世界測地系（JGD2011 平面直角座標）の座標があれば、撮影時の現在地からいちばん近い点名を選ぶ。
+// GPS単独測位は数mずれるため、近い点が並ぶときや誤差が大きいときは知らせ、確定は人が行う。
+let simaPoints = [];                    // { name, x, y }（X=北、Y=東、m）
+const NEAR_MAX_ACC = 15;                // 位置の誤差目安がこれを超えたら自動選択しない（m）
+const NEAR_CLOSE_GAP = 3;               // 1番目と2番目の近さの差がこれ未満なら確認を促す（m）
+const NEAR_FAR = 2000;                  // 一番近い点がこれより遠ければ、系番号・座標の違いを疑う（m）
+const near = { lockedId: null, autoName: null, autoCreatedId: null, list: [], status: '' };
+
+function normName(v) { return String(v ?? '').normalize('NFKC').replace(/\s+/g, '').toUpperCase(); }
+function decodeText(buf) {
+  const u8 = new Uint8Array(buf);
+  if (u8[0] === 0xEF && u8[1] === 0xBB && u8[2] === 0xBF) return new TextDecoder('utf-8').decode(u8.subarray(3));
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(u8); } catch (e) { /* Shift_JIS とみなす */ }
+  try { return new TextDecoder('shift_jis').decode(u8); } catch (e) { return new TextDecoder('utf-8').decode(u8); }
+}
+// SIMA（A01行：A01,点番号,点名,X,Y,Z）または 点名,X,Y のCSVから座標を読む
+function parseSima(text) {
+  const lines = String(text).split(/\r?\n/);
+  const isSima = lines.some(l => /^\s*(Z00|A00|A01|G00)\s*,/i.test(l));
+  const pts = [];
+  lines.forEach(line => {
+    if (isSima) {
+      const f = line.split(',').map(t => t.trim());
+      if ((f[0] || '').toUpperCase() !== 'A01') return;
+      const name = f[2] || f[1], x = parseFloat(f[3]), y = parseFloat(f[4]);
+      if (name && isFinite(x) && isFinite(y)) pts.push({ name, x, y });
+    } else {
+      const f = line.split(/[,\t]/).map(t => t.trim().replace(/^"|"$/g, ''));
+      const x = parseFloat(f[1]), y = parseFloat(f[2]);
+      if (f[0] && isFinite(x) && isFinite(y)) pts.push({ name: f[0], x, y });
+    }
+  });
+  const map = new Map();                // 同じ点名は後の行を使う
+  pts.forEach(p => map.set(normName(p.name), { name: p.name, x: Math.round(p.x * 1000) / 1000, y: Math.round(p.y * 1000) / 1000 }));
+  return [...map.values()];
+}
+function hasXY(s) { return isFinite(parseFloat(s.x)) && isFinite(parseFloat(s.y)); }
+function simaFind(name) { const k = normName(name); return simaPoints.find(p => normName(p.name) === k) || null; }
+function stakeByName(name) { const k = normName(name); return stakes.find(t => normName(t.pointNumber) === k) || null; }
+// SIMAの点に対応する境界点（無ければ作る）。座標が空なら入れる
+function stakeForSima(p, auto) {
+  let s = stakeByName(p.name), created = false;
+  if (!s) {
+    const keep = shotTargetId;
+    s = addStake(); s.pointNumber = p.name; created = true;
+    if (auto) { s._auto = true; shotTargetId = keep; }
+  }
+  if (!hasXY(s)) { s.x = p.x.toFixed(3); s.y = p.y.toFixed(3); }
+  return { s, created };
+}
+async function importSima(files) {
+  const f = files && files[0]; if (!f) return;
+  let pts = [];
+  try { pts = parseSima(decodeText(await f.arrayBuffer())); } catch (e) { pts = []; }
+  if (!pts.length) { showToast('座標の入った点が見つかりませんでした（SIMAのA01行、または「点名,X,Y」の形式）'); return; }
+  simaPoints = pts;
+  let filled = 0;
+  stakes.forEach(s => { const p = simaFind(s.pointNumber); if (p && !hasXY(s)) { s.x = p.x.toFixed(3); s.y = p.y.toFixed(3); filled++; } });
+  let added = 0;
+  if (pattern === 'land' && confirm(`SIMAから${pts.length}点を読み込みました。\n全点を境界点一覧に追加しますか？\n（キャンセルすると、撮影した点だけを追加します）`)) {
+    const keep = shotTargetId;
+    pts.forEach(p => { if (!stakeByName(p.name)) { stakeForSima(p, false); added++; } });
+    shotTargetId = keep;
+  }
+  near.lockedId = null;
+  renderSimaBar(); renderStakes(); updateStakeCount(); scheduleAutosave();
+  const msg = [`SIMAから${pts.length}点を読み込みました`];
+  if (added) msg.push(`境界点に${added}点を追加`);
+  if (filled) msg.push(`${filled}点に座標を入れました`);
+  const w = simaRangeWarning(); if (w) msg.push(w);
+  showToast(msg.join('。'));
+}
+function clearSima() {
+  if (!confirm('読み込んだSIMAを外しますか？（境界点一覧と写真はそのまま残ります）')) return;
+  simaPoints = []; near.lockedId = null; near.autoName = null;
+  renderSimaBar(); renderCamUI(); scheduleAutosave();
+}
+function simaRangeWarning() {
+  if (simaPoints.some(p => Math.abs(p.x) > 400000 || Math.abs(p.y) > 400000)) return '座標が平面直角座標の範囲外です。形式を確認してください';
+  if (geo.lat !== null) {
+    const here = llToXY(geo.lat, geo.lon, currentZone());
+    const d = Math.min(...simaPoints.map(p => Math.hypot(p.x - here.x, p.y - here.y)));
+    if (d > NEAR_FAR) return `現在地から${(d / 1000).toFixed(1)}km離れています。系番号（第${ROMAN[currentZone()]}系）か、任意座標でないか確認してください`;
+  }
+  return '';
+}
+function renderSimaBar() {
+  const c = document.getElementById('simaCount'), b = document.getElementById('simaClearBtn');
+  if (!c) return;
+  c.textContent = simaPoints.length ? `SIMA ${simaPoints.length}点（第${ROMAN[currentZone()]}系として使用）` : 'SIMA未読込';
+  b.style.display = simaPoints.length ? '' : 'none';
+}
+function fmtDist(d) { return d < 10 ? `${d.toFixed(1)}m` : `${Math.round(d)}m`; }
+function nearActive() { return pattern === 'land' && simaPoints.length > 0; }
+function nearLocked() { return near.lockedId !== null && near.lockedId === shotTargetId && stakes.some(t => t.id === near.lockedId); }
+// 現在地から近い順の候補を求め、確定していなければ一番近い点を仮選択する
+function nearTick() {
+  if (!nearActive()) { near.list = []; near.status = ''; return false; }
+  const fresh = geo.lat !== null && Date.now() - geo.at < 30000;
+  if (!fresh) { near.list = []; near.status = 'nogeo'; return false; }
+  const here = llToXY(geo.lat, geo.lon, currentZone());
+  near.list = simaPoints.map(p => ({ p, d: Math.hypot(p.x - here.x, p.y - here.y) })).sort((a, b) => a.d - b.d).slice(0, 4);
+  const first = near.list[0], second = near.list[1];
+  if (first.d > NEAR_FAR) { near.status = 'far'; return false; }
+  if (nearLocked()) { near.status = 'locked'; return false; }
+  if (geo.acc > NEAR_MAX_ACC) { near.status = 'acc'; return false; }
+  near.status = second && second.d - first.d < NEAR_CLOSE_GAP ? 'close' : 'ok';
+  const before = shotTargetId;
+  const { s } = stakeForSima(first.p, true);
+  // 前に仮選択で作った境界点が、写真も入力もないまま外れたら片付ける
+  const prev = near.autoCreatedId !== null && stakes.find(t => t.id === near.autoCreatedId);
+  if (prev && prev !== s && prev._auto && !prev.photos.length) stakes = stakes.filter(t => t !== prev);
+  near.autoCreatedId = s._auto ? s.id : null;
+  near.autoName = first.p.name;
+  shotTargetId = s.id;
+  return before !== shotTargetId || !!prev;
+}
+function nearUpdate() {
+  if (!document.getElementById('cam').classList.contains('on')) return;
+  const n = stakes.length;
+  const changed = nearTick();
+  if (changed || stakes.length !== n) { renderStakes(); updateStakeCount(); } else renderNear();
+}
+function renderNear() {
+  const box = document.getElementById('camNear');
+  if (!box) return;
+  if (!nearActive()) { box.innerHTML = ''; return; }
+  const cur = stakes.find(t => t.id === shotTargetId);
+  const first = near.list[0], second = near.list[1];
+  const tags = {
+    nogeo: '<span class="tag warn">現在地を取得中…（「🧭 方位」を押すと位置も取得します）</span>',
+    far: `<span class="tag warn">SIMAの点が${first ? (first.d / 1000).toFixed(1) : '?'}km先です。系番号・座標を確認</span>`,
+    acc: `<span class="tag warn">位置の誤差 約${Math.round(geo.acc || 0)}m：自動で選びません。点をタップ</span>`,
+    close: `<span class="tag warn">⚠ ${escSide(second ? second.p.name : '')}も近くにあります（${second ? fmtDist(second.d) : ''}）。点名を確認</span>`,
+    ok: `<span class="tag ok">自動：${escSide(first ? first.p.name : '')}</span>`,
+    locked: `<span class="tag lock" onclick="unlockNear()">🔒 ${escSide(cur ? cur.pointNumber : '')}で確定中（タップで自動に戻す）</span>`,
+  };
+  const chips = near.status === 'far' ? '' : near.list.map((e, i) =>
+    `<button class="cam-chip ${i === 0 ? 'near1' : ''} ${cur && normName(cur.pointNumber) === normName(e.p.name) ? 'on' : ''}" onclick="pickNear(${i})">${escSide(e.p.name)} ${fmtDist(e.d)}</button>`).join('');
+  box.innerHTML = `<div class="near-tag">${tags[near.status] || ''}</div><div class="near-chips">${chips ? `<span class="lbl">近い点</span>${chips}` : ''}</div>`;
+}
+// 候補をタップ：その点で確定（遠景もこの点名のまま撮れる）
+function pickNear(i) {
+  const e = near.list[i]; if (!e) return;
+  const { s } = stakeForSima(e.p, false);
+  delete s._auto;
+  shotTargetId = s.id; near.lockedId = s.id;
+  renderStakes(); updateStakeCount();
+  camMsg(`「${escSide(s.pointNumber)}」で確定しました`);
+}
+function unlockNear() { near.lockedId = null; nearUpdate(); camMsg('近い点を自動で選びます'); }
+// 撮影の直前：自動で選んだ点をこの写真の点名として確定する（近景で確定→遠景に引き継ぐ）
+function nearBeforeShot() {
+  if (!nearActive()) return;
+  if (!nearLocked()) nearTick();
+  const s = stakes.find(t => t.id === shotTargetId);
+  if (s) { delete s._auto; near.lockedId = s.id; }
+  near.autoCreatedId = null;
 }
 
 // 写真番号（写真帳・撮影方向図と同じ通し番号）
@@ -2299,6 +2484,7 @@ function buildSaveData() {
       kaoku: document.getElementById('field-kaoku').value,
       zone: currentZone(),
     },
+    simaPoints,
     stakes
   };
 }
@@ -2322,6 +2508,9 @@ function applySaveData(data) {
   document.getElementById('field-client').value = si.client || '';
   document.getElementById('field-kaoku').value = si.kaoku || '';
   if (si.zone) document.getElementById('field-zone').value = si.zone;
+  simaPoints = Array.isArray(data.simaPoints) ? data.simaPoints.filter(p => p && p.name && isFinite(p.x) && isFinite(p.y)) : [];
+  near.lockedId = null; near.autoCreatedId = null;
+  renderSimaBar();
   stakes = Array.isArray(data.stakes) ? data.stakes : [];
   stakes.forEach(s => { s.photos = s.photos || []; });
   stakeIdCounter = Math.max(0, ...stakes.map(s => s.id || 0));
@@ -2378,7 +2567,7 @@ async function restoreAutosave() {
       const q = db.transaction('work', 'readonly').objectStore('work').get('current');
       q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error);
     });
-    if (rec && rec.data && ((rec.data.stakes || []).length || (rec.data.siteInfo || {}).location)) {
+    if (rec && rec.data && ((rec.data.stakes || []).length || (rec.data.simaPoints || []).length || (rec.data.siteInfo || {}).location)) {
       applySaveData(rec.data);
       const n = photoEntries().length;
       showToast(`前回の作業を復元しました（${P().item}${stakes.length}・写真${n}枚／この端末内の一時保存）`);
@@ -2388,6 +2577,7 @@ async function restoreAutosave() {
 async function newWork() {
   if (!confirm('入力内容と写真を消して、新しい現場を始めますか？\n（必要なら先に「保存」または「フォルダに保存」をしてください）')) return;
   stakes = []; stakeIdCounter = 0; shotTargetId = null; lastShot = null;
+  simaPoints = []; near.lockedId = null; near.autoCreatedId = null; renderSimaBar();
   ['location', 'chiban', 'surveyor', 'project', 'client', 'kaoku'].forEach(k => document.getElementById('field-' + k).value = '');
   document.getElementById('field-date').value = localISODate();
   try { const db = await idb(); db.transaction('work', 'readwrite').objectStore('work').delete('current'); } catch (e) {}
@@ -2613,10 +2803,10 @@ function restartCamera() {
 async function openCamera(targetId) {
   if (targetId) shotTargetId = targetId;
   else { const v = document.getElementById('shotTarget').value; shotTargetId = v === 'new' ? null : parseInt(v); }
-  if (!stakes.some(s => s.id === shotTargetId)) addStake();
+  if (!stakes.some(s => s.id === shotTargetId) && !nearActive()) addStake();
   document.getElementById('camSite').value = document.getElementById('field-location').value;
   document.getElementById('cam').classList.add('on');
-  renderCamUI(); updateCamDir();
+  nearUpdate(); renderCamUI(); updateCamDir();
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
     startSensors();
     camStatus(window.isSecureContext
@@ -2631,6 +2821,7 @@ async function openCamera(targetId) {
 // iPhone標準カメラで撮った写真を、選択中の点に追加
 async function camFileShot(files) {
   if (!files || !files.length) return;
+  nearBeforeShot();
   await addFilesToTarget(files);
   renderCamUI();
   camMsg('写真を追加しました');
@@ -2661,7 +2852,7 @@ function updateCamDir() {
   const pos = geo.lat !== null && Date.now() - geo.at < 30000 ? `位置 ±${Math.round(geo.acc)}m` : '位置 取得中／なし';
   small.textContent = fresh ? `カメラの向き（磁北基準）　${pos}` : `「🧭 方位」を押すと方角を表示します　${pos}`;
 }
-setInterval(() => { if (document.getElementById('cam').classList.contains('on')) updateCamDir(); }, 1000);
+setInterval(() => { if (document.getElementById('cam').classList.contains('on')) { updateCamDir(); nearUpdate(); } }, 1000);
 // カメラ画面の点名・杭種などのボタン
 function renderCamUI() {
   const chips = document.getElementById('camChips');
@@ -2685,8 +2876,9 @@ function renderCamUI() {
   if (lastShot) thumb.src = lastShot.photo.dataUrl; else thumb.removeAttribute('src');
   const n = photoEntries().length;
   document.getElementById('camCount').textContent = s ? `${escSide(itemName(s))}：${s.photos.length}枚／計${n}枚` : `計${n}枚`;
+  renderNear();
 }
-function camSelect(id) { shotTargetId = id; renderCamUI(); renderShotTarget(); }
+function camSelect(id) { shotTargetId = id; if (nearActive()) { near.lockedId = id; const t = stakes.find(x => x.id === id); if (t) delete t._auto; } renderCamUI(); renderShotTarget(); }
 function camNewItem() {
   const s = addStake();
   camMsg(`「${escSide(itemName(s))}」を追加しました`);
@@ -2699,6 +2891,7 @@ async function takeShot() {
     document.getElementById('camFile').click();
     return;
   }
+  nearBeforeShot();
   const s = stakes.find(t => t.id === shotTargetId) || addStake();
   cam.busy = true;
   const fl = document.getElementById('camFlash');
