@@ -591,6 +591,8 @@
   .chip::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
   .chip.ok { background: var(--ok-soft); color: var(--ok); }
   .chip.idle { background: var(--idle-soft); color: var(--idle); }
+  .chip.half { background: #fef9c3; color: #a16207; }
+  .chip.none { background: var(--danger-light); color: var(--danger); }
   .side-foot { border-top: 1px solid var(--border); padding: 14px 18px; font-size: 12px; color: var(--text-light); }
   .side-foot .ver { font-weight: 700; color: var(--accent-ink); margin-bottom: 8px; }
   .side-foot .row2 { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
@@ -666,6 +668,24 @@
   .livemap { border: 1px solid var(--border); border-radius: 12px; overflow: hidden; background: #fff; }
   .livemap svg { display: block; width: 100%; height: auto; max-height: 440px; margin: 0 auto; }
   .livemap-legend { font-size: 12px; color: var(--text-light); margin-top: 8px; }
+  /* 撮り漏れ確認 */
+  .ss-sum { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
+  .ss-kpi { flex: 1; min-width: 110px; background: var(--accent-light); border-radius: 12px; padding: 10px 12px; }
+  .ss-kpi .k { font-size: 12px; color: var(--accent-ink); font-weight: 700; }
+  .ss-kpi .v { font-size: 22px; font-weight: 700; } .ss-kpi .v small { font-size: 12px; color: var(--text-light); font-weight: 400; }
+  .ss-kpi.done { background: var(--ok-soft); } .ss-kpi.done .k { color: var(--ok); }
+  .ss-kpi.half { background: #fef9c3; } .ss-kpi.half .k { color: #a16207; }
+  .ss-kpi.none { background: var(--danger-light); } .ss-kpi.none .k { color: var(--danger); }
+  .ss-map { border: 1px solid var(--border); border-radius: 12px; background: #fff; margin-bottom: 10px; }
+  .ss-map svg { display: block; width: 100%; height: auto; max-height: 360px; }
+  .ss-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .ss-table th { background: var(--surface-alt); color: var(--text-light); font-weight: 600; text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+  .ss-table td { padding: 6px 8px; border-bottom: 1px solid var(--border); }
+  .ss-table tr.ss-row { cursor: pointer; } .ss-table tr.ss-row:hover td { background: var(--accent-light); }
+  .ss-table .ok { color: var(--ok); font-weight: 700; } .ss-table .ng { color: var(--danger); font-weight: 700; }
+  .ss-table tr.skip td { color: #9ca3af; }
+  .ss-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; vertical-align: -1px; margin-right: 4px; }
+  .ss-todo { margin-top: 10px; font-size: 13px; color: var(--danger); }
   .file-btn { position: relative; overflow: hidden; }
   .file-btn input[type="file"] { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
   .photo-entry.flash { box-shadow: 0 0 0 3px var(--accent); }
@@ -780,7 +800,7 @@
   <div class="section-label" id="sideItemLabel">境界点</div>
   <div class="jobs" id="sideStakes"></div>
   <div class="side-foot">
-    <div class="ver">StakePhotoDrop v1.5</div>
+    <div class="ver">StakePhotoDrop v1.6</div>
     <div class="row2">
       <button class="btn btn-primary" onclick="openDriveSave()" title="iPhoneの「ファイルに保存」でGoogleドライブの案件フォルダ／写真フォルダへ保存">☁ ドライブに保存</button>
     </div>
@@ -888,6 +908,12 @@
         <label class="btn file-btn">🖼 写真を選んで追加<input type="file" accept="image/*" multiple onchange="addFilesToTarget(this.files);this.value=''"></label>
       </div>
       <div class="last-shot" id="lastShot"></div>
+    </div>
+
+    <!-- 撮り漏れ確認 -->
+    <div class="card" id="shotStatusCard">
+      <div class="card-title">✅ 撮影の状況 <span class="badge">撮り漏れ確認</span></div>
+      <div id="shotStatus"></div>
     </div>
 
     <!-- 撮影方向図（撮影と同時に更新） -->
@@ -1845,7 +1871,7 @@ async function importSima(files) {
 function clearSima() {
   if (!confirm('読み込んだSIMAを外しますか？（境界点一覧と写真はそのまま残ります）')) return;
   simaPoints = []; near.lockedId = null; near.autoName = null;
-  renderSimaBar(); renderCamUI(); scheduleAutosave();
+  renderSimaBar(); renderCamUI(); renderShotStatus(); scheduleAutosave();
 }
 function simaRangeWarning() {
   if (simaPoints.some(p => Math.abs(p.x) > 400000 || Math.abs(p.y) > 400000)) return '座標が平面直角座標の範囲外です。形式を確認してください';
@@ -2267,7 +2293,7 @@ function renderShotTarget() {
 
 // ===== 撮影方向図（編集画面・撮影と同時に更新） =====
 let liveMapTimer = null;
-function scheduleLiveMap() { clearTimeout(liveMapTimer); liveMapTimer = setTimeout(renderLiveMap, 150); }
+function scheduleLiveMap() { clearTimeout(liveMapTimer); liveMapTimer = setTimeout(() => { renderLiveMap(); renderShotStatus(); }, 150); }
 function renderLiveMap() {
   const box = document.getElementById('liveMap');
   if (!box) return;
@@ -2666,11 +2692,13 @@ function renderSideStakes() {
   if (!box) return;
   if (!stakes.length) { box.innerHTML = '<div class="empty-mini">まだありません</div>'; return; }
   box.innerHTML = stakes.map((s, i) => {
-    const n = (s.photos || []).length;
+    const n = (s.photos || []).length, st = shotState(s);
+    const chipCls = st === 'done' ? 'ok' : st === 'half' ? 'half' : st === 'none' ? 'none' : 'idle';
+    const chipTxt = st === 'skip' ? '不要' : pattern === 'building' ? `写真 ${n}` : `近${n >= 1 ? '✓' : '✗'} 遠${n >= 2 ? '✓' : '✗'}`;
     return `<button class="job" onclick="jumpToStake(${s.id})">
       <div class="n">${i + 1}. ${escSide(itemName(s))}</div>
       <div class="m"><span>${escSide(itemSub(s))}</span>
-        <span class="chip ${n ? 'ok' : 'idle'}" style="margin-left:auto">写真 ${n}</span></div>
+        <span class="chip ${chipCls}" style="margin-left:auto">${chipTxt}</span></div>
     </button>`;
   }).join('');
 }
@@ -2686,16 +2714,89 @@ function addStakeFromSide() {
   addStake();
   if (stakes.length) jumpToStake(stakes[stakes.length - 1].id);
 }
+
+// ===== 撮り漏れ確認（1枚目=近景、2枚目=遠景として数える） =====
+const SS_COLOR = { done: '#16a34a', half: '#eab308', none: '#dc2626', skip: '#9ca3af' };
+const SS_LABEL = { done: '済み', half: '片方のみ', none: '未撮影', skip: '不要' };
+function shotState(s) {
+  if (s.skip) return 'skip';
+  const n = (s.photos || []).length;
+  return n >= 2 ? 'done' : n === 1 ? 'half' : 'none';
+}
+function toggleSkip(id, on) {
+  const s = stakes.find(t => t.id === id); if (!s) return;
+  s.skip = !!on; renderSideStakes(); renderShotStatus(); scheduleAutosave();
+}
+function renderShotStatus() {
+  const box = document.getElementById('shotStatus'); if (!box) return;
+  const land = pattern !== 'building';
+  // 境界点一覧の点＋SIMAにあって一覧に無い点（未撮影）
+  const rows = stakes.map(s => ({ s, name: itemName(s), sub: itemSub(s), st: shotState(s), n: (s.photos || []).length,
+    x: parseFloat(s.x), y: parseFloat(s.y) }));
+  if (land && typeof simaPoints !== 'undefined') simaPoints.forEach(p => {
+    if (!stakeByName(p.name)) rows.push({ s: null, name: p.name, sub: 'SIMAのみ', st: 'none', n: 0, x: p.x, y: p.y });
+  });
+  if (!rows.length) { box.innerHTML = `<div class="empty-state" style="padding:24px 16px"><p>${escSide(P().item)}を追加するか、SIMAを読み込むと撮影の状況を表示します。</p></div>`; return; }
+  const cnt = { done: 0, half: 0, none: 0, skip: 0 }; rows.forEach(r => cnt[r.st]++);
+  const need = rows.length - cnt.skip;
+  let html = `<div class="ss-sum">
+    <div class="ss-kpi done"><div class="k">撮影済み</div><div class="v">${cnt.done}<small>／${need}${land ? '点' : '件'}</small></div></div>
+    <div class="ss-kpi half"><div class="k">${land ? '近景か遠景だけ' : '1枚だけ'}</div><div class="v">${cnt.half}</div></div>
+    <div class="ss-kpi none"><div class="k">未撮影</div><div class="v">${cnt.none}</div></div>
+  </div>`;
+  // 区画図：座標のある点を色分け（X=北、Y=東）
+  const pts = rows.filter(r => isFinite(r.x) && isFinite(r.y));
+  if (land && pts.length) {
+    let here = null;
+    if (geo.lat !== null && Date.now() - geo.at < 60000) here = llToXY(geo.lat, geo.lon, currentZone());
+    const all = pts.map(r => [r.y, r.x]); if (here) all.push([here.y, here.x]);
+    let minE = Math.min(...all.map(a => a[0])), maxE = Math.max(...all.map(a => a[0]));
+    let minN = Math.min(...all.map(a => a[1])), maxN = Math.max(...all.map(a => a[1]));
+    const span = Math.max(maxE - minE, maxN - minN, 5), pad = span * 0.12;
+    const cx = (minE + maxE) / 2, cy = (minN + maxN) / 2, half = span / 2 + pad;
+    const W = 400, H = 300, sc = Math.min(W, H) / (2 * half);
+    const X = e => W / 2 + (e - cx) * sc, Y = n => H / 2 - (n - cy) * sc;
+    let g = '';
+    if (pts.length >= 3) {
+      const ring = pts.filter(r => r.s).map(r => `${X(r.y).toFixed(1)},${Y(r.x).toFixed(1)}`).join(' ');
+      if (ring) g += `<polygon points="${ring}" fill="#eef2ff" stroke="#c7d2fe" stroke-width="1.5"/>`;
+    }
+    pts.forEach(r => {
+      const px = X(r.y), py = Y(r.x);
+      const click = r.s ? ` style="cursor:pointer" onclick="jumpToStake(${r.s.id})"` : '';
+      g += `<g${click}><circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="7" fill="${SS_COLOR[r.st]}" stroke="#fff" stroke-width="2"/>`
+         + `<text x="${(px + 10).toFixed(1)}" y="${(py + 4).toFixed(1)}" font-size="12" fill="#1f2937">${escSide(r.name)}</text></g>`;
+    });
+    if (here) g += `<circle cx="${X(here.y).toFixed(1)}" cy="${Y(here.x).toFixed(1)}" r="7" fill="#2563eb" stroke="#fff" stroke-width="3"/>`;
+    g += `<text x="${W - 16}" y="22" font-size="13" text-anchor="middle" font-weight="700" fill="#dc2626">北</text><path d="M${W - 16},28 l-5,12 h10 z" fill="#dc2626"/>`;
+    html += `<div class="ss-map"><svg viewBox="0 0 ${W} ${H}">${g}</svg></div>`;
+    html += `<div class="livemap-legend" style="margin:-4px 0 12px">${['done', 'half', 'none', 'skip'].map(k => `<span class="ss-dot" style="background:${SS_COLOR[k]}"></span>${SS_LABEL[k]}`).join('　')}　<span class="ss-dot" style="background:#2563eb"></span>現在地　（点を押すとその${escSide(P().item)}へ移動）</div>`;
+  }
+  const head = land ? '<th>点名</th><th>種類</th><th>近景</th><th>遠景</th><th>不要</th>' : `<th>${escSide(P().item)}</th><th>区分</th><th>写真</th><th></th><th>不要</th>`;
+  html += `<div style="overflow-x:auto"><table class="ss-table"><thead><tr>${head}</tr></thead><tbody>` + rows.map(r => {
+    const c1 = r.n >= 1 ? '<span class="ok">✓</span>' : '<span class="ng">✗</span>';
+    const c2 = land ? (r.n >= 2 ? '<span class="ok">✓</span>' : '<span class="ng">✗</span>') : '';
+    const skip = r.s ? `<input type="checkbox" ${r.s.skip ? 'checked' : ''} onclick="event.stopPropagation()" onchange="toggleSkip(${r.s.id},this.checked)" title="撮影しない点にチェック">` : '';
+    const st = r.st === 'skip' ? '<td>―</td><td>―</td>' : land ? `<td>${c1}</td><td>${c2}</td>` : `<td>${r.n}枚</td><td></td>`;
+    return `<tr class="${r.s ? 'ss-row' : ''} ${r.st === 'skip' ? 'skip' : ''}" ${r.s ? `onclick="jumpToStake(${r.s.id})"` : ''}>
+      <td><span class="ss-dot" style="background:${SS_COLOR[r.st]}"></span>${escSide(r.name)}</td><td>${escSide(r.sub)}</td>${st}<td>${skip}</td></tr>`;
+  }).join('') + '</tbody></table></div>';
+  const todo = rows.filter(r => r.st === 'half' || r.st === 'none');
+  html += todo.length ? `<div class="ss-todo">まだ撮っていない写真：${todo.map(r => `${escSide(r.name)}（${r.st === 'none' ? (land ? '近景・遠景' : '写真') : (land ? '遠景' : '2枚目')}）`).join('、')}</div>`
+                      : `<div class="ss-todo" style="color:var(--ok)">撮り漏れはありません</div>`;
+  if (land) html += `<div class="livemap-legend">各点の1枚目を近景、2枚目を遠景として数えています。</div>`;
+  box.innerHTML = html;
+}
 // 既存の描画・タブ切替のあとにサイドバー・撮影先・撮影方向図・一時保存も更新する
 {
   const _renderStakes = renderStakes;
   renderStakes = function () {
     const r = _renderStakes.apply(this, arguments);
-    renderSideStakes(); renderShotTarget(); scheduleLiveMap(); renderCamUI(); scheduleAutosave();
+    renderSideStakes(); renderShotTarget(); scheduleLiveMap(); renderShotStatus(); renderCamUI(); scheduleAutosave();
     return r;
   };
   const _updateStakeField = updateStakeField;
-  updateStakeField = function () { const r = _updateStakeField.apply(this, arguments); renderSideStakes(); renderCamUI(); return r; };
+  updateStakeField = function () { const r = _updateStakeField.apply(this, arguments); renderSideStakes(); renderShotStatus(); renderCamUI(); return r; };
   const _switchTab = switchTab;
   switchTab = function (tab) {
     const r = _switchTab.apply(this, arguments);
